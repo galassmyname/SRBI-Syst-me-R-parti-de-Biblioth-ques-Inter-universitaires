@@ -1,0 +1,63 @@
+{
+  "realm": "srbi",
+  "enabled": true,
+  "sslRequired": "none",
+  "accessTokenLifespan": 1800,
+  "roles": {
+    "realm": [
+      { "name": "STUDENT", "description": "Étudiant" },
+      { "name": "LIBRARIAN", "description": "Bibliothécaire" },
+      { "name": "SRBI_ADMIN", "description": "Administrateur central" }
+    ]
+  },
+  "groups": [ { "name": "UGB" }, { "name": "UCAD" }, { "name": "UADB" } ],
+  "clients": [
+    {
+      "clientId": "srbi-frontend",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": ["http://localhost:3000/*"],
+      "webOrigins": ["http://localhost:3000"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:3000/*"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience srbi-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "srbi-api", "access.token.claim": "true" }
+        },
+        {
+          "name": "universite",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": { "claim.name": "groups", "full.path": "false",
+                      "access.token.claim": "true", "id.token.claim": "true" }
+        }
+      ]
+    }
+  ],
+  "users": [
+    { "username": "etudiant1", "firstName": "Awa", "lastName": "Diop", "email": "etudiant1@srbi.local",
+      "enabled": true, "emailVerified": true, "groups": ["/UGB"], "realmRoles": ["STUDENT"],
+      "credentials": [{ "type": "password", "value": "srbi123", "temporary": false }] },
+    { "username": "etudiant2", "firstName": "Moussa", "lastName": "Fall", "email": "etudiant2@srbi.local",
+      "enabled": true, "emailVerified": true, "groups": ["/UCAD"], "realmRoles": ["STUDENT"],
+      "credentials": [{ "type": "password", "value": "srbi123", "temporary": false }] },
+    { "username": "biblio-ugb", "firstName": "Fatou", "lastName": "Sarr", "email": "biblio-ugb@srbi.local",
+      "enabled": true, "emailVerified": true, "groups": ["/UGB"], "realmRoles": ["LIBRARIAN"],
+      "credentials": [{ "type": "password", "value": "srbi123", "temporary": false }] },
+    { "username": "biblio-ucad", "firstName": "Ibrahima", "lastName": "Ndiaye", "email": "biblio-ucad@srbi.local",
+      "enabled": true, "emailVerified": true, "groups": ["/UCAD"], "realmRoles": ["LIBRARIAN"],
+      "credentials": [{ "type": "password", "value": "srbi123", "temporary": false }] },
+    { "username": "biblio-uadb", "firstName": "Khady", "lastName": "Ba", "email": "biblio-uadb@srbi.local",
+      "enabled": true, "emailVerified": true, "groups": ["/UADB"], "realmRoles": ["LIBRARIAN"],
+      "credentials": [{ "type": "password", "value": "srbi123", "temporary": false }] },
+    { "username": "admin-srbi", "firstName": "Admin", "lastName": "SRBI", "email": "admin-srbi@srbi.local",
+      "enabled": true, "emailVerified": true, "realmRoles": ["SRBI_ADMIN"],
+      "credentials": [{ "type": "password", "value": "srbi123", "temporary": false }] }
+  ]
+}
