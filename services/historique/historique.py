@@ -30,11 +30,13 @@ try:
     for record in consumer:
         e = record.value
         p = e["payload"]
-        print(
-            f"[partition {record.partition} | offset {record.offset:>3}] "
-            f"{e['occurred_at'][11:19]}  {e['type']:<28} "
-            f"étudiant={p.get('global_student_id')}  univ={p.get('university_code')}  "
-            f"statut={p.get('status', '-')}"
-        )
+        if "global_student_id" in p:   # événement d'emprunt / de quota
+            detail = f"étudiant={p['global_student_id'][:8]}  statut={p.get('status', '-')}"
+        else:                          # événement de catalogue (étape 10)
+            detail = f"livre=« {p.get('title', '?')} »  " + \
+                     (f"exemplaire={p['copy_code']}" if "copy_code" in p else "")
+        print(f"[partition {record.partition} | offset {record.offset:>3}] "
+              f"{e['occurred_at'][11:19]}  {e['type']:<26} univ={p.get('university_code', '-'):<5} "
+              f"{detail}")
 except KeyboardInterrupt:
     consumer.close()

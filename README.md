@@ -44,10 +44,13 @@ Le SRBI relie les bibliothèques de trois universités (UGB, UCAD, UADB). Un ét
 
 - **Transactional Outbox** : le message à envoyer est écrit dans la base dans la *même transaction* que la donnée métier, puis un relais le publie. Aucun message perdu si le broker est en panne.
 - **Inbox (idempotence)** : chaque message reçu est noté par son `message_id` ; un doublon est ignoré. Livraison « au moins une fois » + consommateur idempotent = effet « exactement une fois ».
-- **Saga** : une réservation passe par des états visibles : `PENDING` → `COMMITTED` → `RETURNED`, ou `ABORTED`, ou `REQUIRES_RECONCILIATION` si le résultat est incertain.
+- **Saga** : deux états suivis. La réservation (`PENDING`, `COMMITTED`, `UNKNOWN`, `ABORTED`, `RETURNED`) et la saga (`STARTED`, `LOCAL_PENDING`, `COMPLETED`, `ABORTED`, `REQUIRES_RECONCILIATION`).
 - **Quota global** : verrou `SELECT ... FOR UPDATE` sur le compteur de l'étudiant, pour que deux demandes simultanées ne dépassent pas 5.
-- **Réconciliation** : une réservation bloquée plus de 15 minutes est vérifiée auprès de l'université (preuve HTTP), puis confirmée ou annulée.
-- **Dead Letter Queue** : un message impossible à traiter part dans `srbi.dlq` au lieu de bloquer la file.
+- **Réconciliation automatique** : toutes les 30 s, une réservation sans réponse depuis 60 s passe en `UNKNOWN` (quota conservé), puis l'université est interrogée (preuve HTTP). Une absence de trace n'annule la réservation qu'après un délai de grâce de 15 minutes. Une preuve contradictoire est signalée sans modification automatique.
+- **Retry puis Dead Letter Queue** : une erreur temporaire est retentée (4 essais espacés de 5 s, via une file à TTL) ; une erreur permanente ou un échec répété part dans `srbi.dlq`.
+- **Référentiel central répliqué** : les auteurs sont déclarés une fois (base `srbi_referentiel`) et répliqués dans chaque université par Kafka (topic compacté `srbi.referentiel`, idempotence par numéro de version).
+- **Événement porteur d'état** : la confirmation de prêt transporte le titre et l'échéance, la coordination n'a pas besoin de rappeler l'université.
+- **Supervision** : état des services, files RabbitMQ, retard (lag) des groupes Kafka, outbox en attente, sans donnée personnelle.
 
 ---
 
@@ -61,18 +64,25 @@ SRBI/
 │   └── keycloak/srbi-realm.json  # realm "srbi" importé au démarrage (utilisateurs, rôles, clients)
 ├── services/
 │   ├── universite/             # un seul code pour UGB, UCAD et UADB
-│   │   ├── app/                # config, modèles, messagerie, handlers, API
+│   │   ├── app/                # config, modèles, messagerie, handlers, API,
+│   │   │                       # replication.py (copie locale des auteurs via Kafka)
 │   │   ├── run.py              # python run.py ugb | ucad | uadb
-│   │   ├── seed.py             # ouvrages de démonstration
+│   │   ├── seed.py             # auteurs (référentiel) puis ouvrages de démonstration
 │   │   └── requirements.txt
 │   ├── coordination/           # service central : quota, saga, outbox, réconciliation, auth
-│   │   ├── app/
+│   │   ├── app/                # saga.py, reconciliation.py, auth.py, catalog.py (passerelle
+│   │   │                       # bibliothécaire), referentiel.py (auteurs), supervision.py
 │   │   ├── run.py              # options --auth et --sans-consommateur
 │   │   └── requirements.txt
 │   └── historique/
 │       └── historique.py       # consommateur Kafka (journal des événements)
 ├── tests/
-│   └── test_messages.py        # test du doublon (Inbox) et de la DLQ
+│   ├── conftest.py             # outils communs (jetons Keycloak, attente asynchrone)
+│   ├── test_securite.py        # jetons invalides, audience, émetteur, rôles
+│   ├── test_quota.py           # quota global (§11.7), retour à la bibliothèque propriétaire
+│   ├── test_catalogue.py       # catalogue, auteurs, réplication Kafka
+│   ├── test_messagerie.py      # Inbox, DLQ, Kafka, supervision, retry
+│   └── test_messages.py        # script de démonstration (doublon, DLQ, retry)
 └── frontend/                   # Next.js
     ├── lib/                    # keycloak.ts, api.ts
     └── app/                    # page.tsx, components/ (Student, Librarian, Admin, AuthProvider)
@@ -164,13 +174,13 @@ Les tables sont créées automatiquement au premier démarrage de chaque service
 
 ### Charger les livres de démonstration (première fois seulement)
 
-Quand les terminaux 1 à 3 tournent, dans un 7e terminal :
+Quand les terminaux 1 à 4 tournent (les universités **et** la coordination), dans un 7e terminal :
 
 ```bash
 cd services/universite && source .venv/Scripts/activate && python seed.py
 ```
 
-Chaque université reçoit 2 ouvrages, avec 3 exemplaires chacun.
+Le script crée 6 auteurs dans le référentiel central (connecté à Keycloak comme `admin-srbi`), attend qu'ils soient répliqués par Kafka dans les 3 universités, puis donne à chaque université 2 ouvrages avec 3 exemplaires chacun.
 
 ### Interfaces d'administration
 
@@ -223,7 +233,9 @@ Chaque université reçoit 2 ouvrages, avec 3 exemplaires chacun.
 
 ### Test 4 : vue administrateur
 
-Se connecter avec **admin-srbi** : statistiques, liste de toutes les réservations avec leur état, et bouton de réconciliation.
+Se connecter avec **admin-srbi** : universités en ligne, état de RabbitMQ et Kafka, files et consommateurs, retard des groupes Kafka, outbox en attente, réservations (état et saga), historique des réconciliations.
+
+Démo de panne : arrêter l'UCAD. Après 5 s, elle passe en rouge, et `univ.ucad.commands` affiche 0 consommateur. Un emprunt UCAD reste en attente dans la file. À la relance, tout repart.
 
 ### Test 5 : résilience (panne d'une université)
 
@@ -235,13 +247,12 @@ Se connecter avec **admin-srbi** : statistiques, liste de toutes les réservatio
 
 1. Arrêter la coordination (terminal 4) et la relancer **sans consommateur** :
    `python run.py --auth --sans-consommateur`
-2. Faire un emprunt : l'université crée le prêt, mais la coordination ne lit pas la réponse. La réservation reste `PENDING`.
-3. Attendre au moins 60 secondes (au-delà, la réservation est considérée comme douteuse).
-4. Avec admin-srbi, cliquer sur « Lancer la réconciliation ». La coordination demande la preuve à l'université (HTTP), trouve le prêt et confirme la réservation (`COMMITTED`).
+2. Faire un emprunt : l'université crée le prêt, mais la coordination ne lit pas la réponse. La réservation reste `PENDING` / `LOCAL_PENDING`.
+3. Attendre environ 1 min 30, **sans rien faire** : la réservation passe en `UNKNOWN` / `REQUIRES_RECONCILIATION`, puis la réconciliation automatique demande la preuve à l'université, trouve le prêt et confirme la réservation (`COMMITTED` / `COMPLETED`). Le bouton « Lancer la réconciliation » de l'admin permet de forcer sans attendre les 30 s.
 
 > Si l'université n'a **aucune trace** du prêt, la coordination n'annule pas tout de suite : elle attend un délai de grâce de **15 minutes** (le message est peut-être encore en route), puis annule et libère le quota.
 
-5. Relancer ensuite la coordination normalement (`python run.py --auth`).
+4. Relancer ensuite la coordination normalement (`python run.py --auth`) : l'ancienne réponse restée dans RabbitMQ est lue et ignorée (`commit ignoré : déjà COMMITTED`).
 
 ### Test 7 : doublon (Inbox) et DLQ, en ligne de commande
 
@@ -249,7 +260,7 @@ UGB doit tourner (terminal 1). Dans un terminal :
 
 ```bash
 cd services/coordination && source .venv/Scripts/activate
-python ../../tests/test_messages.py
+python ../../tests/test_messages.py            # ajouter --retry pour le test de panne de PostgreSQL
 ```
 
 Résultat attendu :
@@ -265,15 +276,39 @@ python ../historique/historique.py --rejouer
 
 Tous les événements depuis le début sont réaffichés, même ceux déjà lus : avec Kafka, lire un message ne le supprime pas.
 
+### Test 9 : réplication des auteurs et rattrapage
+
+1. Avec **biblio-uadb**, ajouter un auteur dans le formulaire « Ajouter l'auteur », puis un ouvrage avec cet auteur.
+2. Ouvrir http://localhost:8001/api/v1/authors (puis 8002 et 8003) : chaque université a sa copie, avec le même `id`.
+3. Arrêter l'UCAD, modifier un auteur (`PUT /api/v1/referentiel/authors/{id}` dans Swagger), relancer l'UCAD : ses logs affichent `AuthorUpdated … appliqué (version 2)`.
+
 ---
 
-## 7. Mode sans Keycloak (tests API rapides)
+## 7. Tests automatisés (pytest)
+
+La suite `tests/` contient 24 tests d'intégration : sécurité (§11.2), quota global (§11.7), catalogue et réplication, RabbitMQ, Kafka et supervision. Tout doit tourner (Docker, les 3 universités, la coordination **avec `--auth`**, `seed.py` déjà lancé une fois). Puis :
+
+```bash
+cd services/coordination && source .venv/Scripts/activate
+pip install -r requirements.txt      # installe pytest (une seule fois)
+python -m pytest ../../tests
+```
+
+Résultat attendu : `23 passed, 1 skipped` en une minute environ. Le test sauté est celui du retry, qui arrête vraiment PostgreSQL. Pour l'inclure :
+
+```bash
+SRBI_DOCKER_TESTS=1 python -m pytest ../../tests
+```
+
+---
+
+## 8. Mode sans Keycloak (tests API rapides)
 
 Lancer la coordination sans `--auth` : `python run.py`. L'utilisateur est alors simulé par des en-têtes HTTP (`X-Dev-User`, `X-Dev-Roles`, `X-Dev-University`), ce qui permet de tester l'API dans Swagger (http://localhost:8000/docs) sans se connecter. Le frontend, lui, a besoin de `--auth`.
 
 ---
 
-## 8. Arrêter et réinitialiser
+## 9. Arrêter et réinitialiser
 
 ```bash
 # Arrêter les services Python et le frontend : Ctrl+C dans chaque terminal
@@ -282,11 +317,11 @@ docker compose down        # arrête l'infrastructure, garde les données
 docker compose down -v     # arrête ET efface toutes les données (bases, files, topics)
 ```
 
-Après un `down -v`, relancer `docker compose up -d`, les services, puis `python seed.py`.
+Après un `down -v`, relancer `docker compose up -d`, les services (universités **et** coordination), puis `python seed.py`.
 
 ---
 
-## 9. Problèmes fréquents
+## 10. Problèmes fréquents
 
 | Symptôme | Cause et solution |
 |----------|-------------------|
@@ -295,11 +330,14 @@ Après un `down -v`, relancer `docker compose up -d`, les services, puis `python
 | Page blanche ou boucle de connexion sur :3000 | Keycloak n'est pas encore prêt (attendre 1 minute) ou la coordination n'est pas lancée avec `--auth`. |
 | `401 Unauthorized` dans le frontend | Coordination lancée sans `--auth`, ou jeton expiré : se déconnecter puis se reconnecter. |
 | Erreur TypeScript « differs only in casing » | Un fichier a été créé avec la mauvaise casse (ex. `librarian.tsx`). Le renommer exactement (`Librarian.tsx`) en passant par un nom temporaire, puis redémarrer le serveur TS de VS Code. |
-| Réservation bloquée en `PENDING` | L'université concernée n'est pas lancée, ou la coordination tourne en `--sans-consommateur`. |
+| Réservation bloquée en `PENDING` puis `UNKNOWN` | L'université concernée n'est pas lancée, ou la coordination tourne en `--sans-consommateur`. La réconciliation automatique la règle dès que l'université répond. |
+| « Auteur inconnu ici (réplication en cours ?) » | L'auteur vient d'être créé et n'est pas encore arrivé par Kafka dans l'université : réessayer une seconde plus tard. Si ça dure, vérifier que Kafka tourne. |
+| `seed.py` : « les auteurs ne sont pas arrivés » | La coordination ou Kafka ne tourne pas. Lancer la coordination avant `seed.py`. |
+| Une colonne manque (`UndefinedColumn`) | Le code a changé de modèle : `docker compose down -v`, `up -d`, relancer, `seed.py`. |
 | `source .venv/Scripts/activate` introuvable | Sous macOS/Linux, utiliser `source .venv/bin/activate`. |
 
 ---
 
-## 10. Technologies et versions
+## 11. Technologies et versions
 
 PostgreSQL 16 · RabbitMQ 3.13 · Apache Kafka 3.8 (mode KRaft, sans ZooKeeper) · Kafka UI 0.7.2 · Keycloak 26.0.7 · Python : FastAPI 0.115, SQLAlchemy 2.0, psycopg 3, pika 1.3, kafka-python 2.0, PyJWT · Next.js 15.1 · React 19 · keycloak-js 26.

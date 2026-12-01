@@ -20,5 +20,25 @@ input { padding: 6px 10px; border: 1px solid #c7cfd6; border-radius: 6px; min-wi
 .card b { font-size: 28px; color: #17736e; }
 .status { padding: 2px 8px; border-radius: 999px; background: #e3e8ec; font-size: 13px; }
 .status.COMMITTED { background: #d8eeea; }
-.status.PENDING, .status.REQUIRES_RECONCILIATION { background: #fff1c7; }
+.status.PENDING, .status.UNKNOWN { background: #fff1c7; }
+.status.RETURNED { background: #e3e8ec; }
 .status.ABORTED { background: #f6e1d6; }
+/* Étape 10 : catalogue du bibliothécaire */
+.book-form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-width: 760px; }
+.book-form input { min-width: 0; }
+.copy-line { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+select { padding: 4px 8px; border: 1px solid #c7cfd6; border-radius: 6px; }
+input.small { min-width: 150px; }
+button.secondary { background: #8a96a3; }
+button.link { background: none; color: #17736e; padding: 4px 0; text-decoration: underline; }
+.status.BORROWED { background: #fff1c7; }
+/* Étape 12 : supervision */
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; }
+.dot.ok { background: #2e9e6b; }
+.dot.ko { background: #c94a3a; }
+.ko-text { color: #c94a3a; font-weight: bold; }
+.card.alert { background: #f6e1d6; }
+.card.alert b { color: #b4442f; }
+.alert-row td { background: #f6e1d6; }
+.warn-row td { background: #fff6d6; }
+.two-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
